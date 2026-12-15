@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { splitFilePathPosition } from "@t3tools/shared/fileLinks";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { useFileMetadata } from "../../hooks/useFileMetadata";
 import { useAssetUrlState } from "../../assets/assetUrls";
@@ -8,7 +10,12 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ContextMenuSource,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useGT, useMessages } from "gt-react";
 import { FolderIcon } from "lucide-react";
@@ -31,6 +38,8 @@ import {
 } from "./MarkdownFileLink.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
+import { hostEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useEnvironmentScope } from "../../state/session";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 
@@ -97,6 +106,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const m = useMessages();
   const gt = useGT();
   const nativeDrag = useNativeFileDrag(environmentId, resolveDragPath);
+  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
+  const canOperate = useEnvironmentScope(environmentId ?? null, AuthOrchestrationOperateScope);
+  const canOpenInEleven =
+    environmentId != null &&
+    environmentId === hostEnvironmentId &&
+    canOperate &&
+    typeof window.desktopBridge?.elevenOpen === "function";
   const isDirectory = useFileMetadata(environmentId, iconPath)?.kind === "directory";
   const handleOpenInEditor = () => {
     if (!onOpen) {
@@ -179,6 +195,42 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           stackedThreadToast({
             type: "error",
             title: gt`Unable to open file in browser`,
+            description: cause instanceof Error ? cause.message : gt`An error occurred.`,
+          }),
+        );
+      }
+    })();
+  };
+
+  const handleOpenInEleven = () => {
+    if (environmentId == null) return;
+    void (async () => {
+      try {
+        const { path } = splitFilePathPosition(await resolveDragPath());
+        const opened = await window.desktopBridge?.elevenOpen?.({ environmentId, path });
+        if (!opened) {
+          reportMarkdownActionFailure(
+            { operation: "open-file-in-eleven", target: targetPath },
+            null,
+          );
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Unable to open in Eleven`,
+              description: gt`Eleven is not available on this computer.`,
+            }),
+          );
+          return;
+        }
+      } catch (cause) {
+        reportMarkdownActionFailure(
+          { operation: "open-file-in-eleven", target: targetPath },
+          cause,
+        );
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Unable to open in Eleven`,
             description: cause instanceof Error ? cause.message : gt`An error occurred.`,
           }),
         );
@@ -275,6 +327,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
             : []),
+          ...(canOpenInEleven
+            ? ([{ id: "open-in-eleven", label: gt`Open in Eleven` }] as const)
+            : []),
           ...(onReveal && revealLabel ? ([{ id: "reveal", label: revealLabel }] as const) : []),
           ...(onDownload && !isDirectory
             ? ([
@@ -301,6 +356,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open-in-browser") {
         handleOpenInBrowser();
+        return;
+      }
+      if (clicked === "open-in-eleven") {
+        handleOpenInEleven();
         return;
       }
       if (clicked === "reveal") {

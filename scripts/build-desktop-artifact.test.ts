@@ -22,6 +22,8 @@ import {
   readWorkspaceConfig,
   createBuildConfig,
   DESKTOP_FILE_EXCLUSIONS,
+  ELEVEN_VENDOR_DIR,
+  MAC_ELEVEN_EXTRA_RESOURCES,
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
@@ -531,6 +533,21 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
     ),
   );
+
+  it("bundles the vendored Eleven app as a macOS extra resource outside the ASAR", () => {
+    assert.strictEqual(ELEVEN_VENDOR_DIR, "vendor/eleven");
+    assert.deepEqual(MAC_ELEVEN_EXTRA_RESOURCES, [
+      { from: "apps/desktop/prod-resources/eleven/Eleven.app", to: "eleven/Eleven.app" },
+    ]);
+    assert.isTrue(
+      DESKTOP_FILE_EXCLUSIONS.some((glob) =>
+        NodePath.matchesGlob(
+          "apps/desktop/prod-resources/eleven/Eleven.app/Contents/MacOS/Eleven",
+          glob.slice(1),
+        ),
+      ),
+    );
+  });
 
   it("drops the other architecture's Darwin prebuilds from single-architecture Mac builds", () => {
     const excludes = (arch: "arm64" | "x64" | "universal", file: string) =>
