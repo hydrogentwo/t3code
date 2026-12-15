@@ -1004,6 +1004,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!**/node_modules/@cursor/sdk-*/**/*",
   "!apps/desktop/prod-resources/cursor-sdk",
   "!apps/desktop/prod-resources/cursor-sdk/**/*",
+  "!apps/desktop/prod-resources/eleven",
+  "!apps/desktop/prod-resources/eleven/**/*",
   // The installed Claude CLI is supplied explicitly; exclude optional bundled executables, retaining SDK JavaScript.
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   "!**/*.map",
@@ -1118,6 +1120,16 @@ export const DESKTOP_EXTRA_RESOURCES = [
     to: "resource-monitor",
   },
 ] as const;
+/** The vendored Eleven GUI (git submodule); its macOS app bundles into the desktop build when initialized. */
+export const ELEVEN_VENDOR_DIR = "vendor/eleven";
+
+export const MAC_ELEVEN_EXTRA_RESOURCES = [
+  {
+    from: "apps/desktop/prod-resources/eleven/Eleven.app",
+    to: "eleven/Eleven.app",
+  },
+] as const;
+
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/hyprland-capture",
@@ -1487,6 +1499,37 @@ export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformP
     }
   },
 );
+
+export const stageElevenApp = Effect.fn("stageElevenApp")(function* (input: {
+  readonly vendorAppDir: string;
+  readonly destination: string;
+  readonly verbose: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* fs.exists(path.join(input.vendorAppDir, "script", "bundle-macos")))) return false;
+  if (!(yield* fs.exists(path.join(input.vendorAppDir, "node_modules")))) {
+    const install = yield* resolveSpawnCommand("bun", ["install"]);
+    yield* runCommand(
+      ChildProcess.make(install.command, install.args, {
+        cwd: input.vendorAppDir,
+        shell: install.shell,
+      }),
+      { label: "eleven bun install", verbose: input.verbose },
+    );
+  }
+  const bundle = yield* resolveSpawnCommand("./script/bundle-macos", []);
+  yield* runCommand(
+    ChildProcess.make(bundle.command, bundle.args, {
+      cwd: input.vendorAppDir,
+      shell: bundle.shell,
+    }),
+    { label: "eleven bundle-macos", verbose: input.verbose },
+  );
+  yield* fs.makeDirectory(path.dirname(input.destination), { recursive: true });
+  yield* fs.copy(path.join(input.vendorAppDir, "build", "Eleven.app"), input.destination);
+  return true;
+});
 
 export interface ClerkPasskeyNativeArtifact {
   readonly packageName: string;
@@ -2904,6 +2947,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
 ) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const repoRoot = yield* RepoRoot;
+  const elevenBundled =
+    platform === "mac" &&
+    (yield* fs.exists(path.join(repoRoot, ELEVEN_VENDOR_DIR, "app", "script", "bundle-macos")));
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
@@ -2945,6 +2994,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
+      ...(platform === "mac" && elevenBundled ? MAC_ELEVEN_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -4264,6 +4314,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ),
     path.join(stageProdResourcesDir, "cursor-sdk"),
   );
+  if (options.platform === "mac") {
+    yield* stageElevenApp({
+      vendorAppDir: path.join(repoRoot, ELEVEN_VENDOR_DIR, "app"),
+      destination: path.join(stageProdResourcesDir, "eleven/Eleven.app"),
+      verbose: options.verbose,
+    });
+  }
   if (
     options.wslRuntime !== undefined &&
     bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime })
