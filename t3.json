@@ -9,6 +9,12 @@
       "stopOnSettle": true
     },
     {
+      "name": "Eleven (dev)",
+      "command": "bun run --cwd vendor/eleven/app dev",
+      "icon": "play",
+      "stopOnSettle": true
+    },
+    {
       "name": "Setup Worktree",
       "command": "node scripts/setup-worktree.ts",
       "icon": "configure",
