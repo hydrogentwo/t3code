@@ -19,6 +19,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
+import { bundledCodegraphServer, CODEGRAPH_SERVER_NAME } from "./codegraph.ts";
+
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
  * the thread's own, disabled servers dropped. The fingerprint covers the full
@@ -33,10 +35,20 @@ export function resolveAgentTools(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
-  const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
+  const configured: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
-    .toSorted((left, right) => left.name.localeCompare(right.name));
+    .map(([name, server]) => ({ name, transport: server.transport }));
+  // The bundled CodeGraph server rides along unless the user configured their own
+  // `codegraph`, switched it off for this thread, or turned the agent's own off.
+  const bundled = bundledCodegraphServer();
+  const servers: ResolvedMcpServer[] = (
+    bundled !== null &&
+    !Object.hasOwn(effective.mcpServers, CODEGRAPH_SERVER_NAME) &&
+    threadOverrides?.mcpServers?.[CODEGRAPH_SERVER_NAME] !== false &&
+    !settings.disabledAgentMcpServers.includes(CODEGRAPH_SERVER_NAME)
+      ? [...configured, bundled]
+      : configured
+  ).toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
   const agentServersOff = settings.disabledAgentMcpServers.filter(
     (name) => !isT3McpServer(settings, name),
@@ -85,8 +97,9 @@ export function listAgentTools(input: {
     input.projectId === null
       ? undefined
       : input.settings.projectSettingsOverrides[input.projectId]?.mcpServers;
-  const mcpServers = Object.entries(project.mcpServers)
-    .map(([name, server]): AgentToolsMcpServer => {
+  const bundled = bundledCodegraphServer();
+  const mcpServers = [
+    ...Object.entries(project.mcpServers).map(([name, server]): AgentToolsMcpServer => {
       const own = projectEntries !== undefined && Object.hasOwn(projectEntries, name);
       return {
         name,
@@ -95,8 +108,22 @@ export function listAgentTools(input: {
         settingsEnabled: server.enabled,
         enabled: effective.mcpServers[name]!.enabled,
       };
-    })
-    .toSorted(byName);
+    }),
+    ...(bundled !== null &&
+    !Object.hasOwn(project.mcpServers, CODEGRAPH_SERVER_NAME) &&
+    input.overrides?.mcpServers?.[CODEGRAPH_SERVER_NAME] !== false &&
+    !input.settings.disabledAgentMcpServers.includes(CODEGRAPH_SERVER_NAME)
+      ? [
+          {
+            name: CODEGRAPH_SERVER_NAME,
+            summary: mcpServerTransportSummary(bundled.transport),
+            definedBy: "settings",
+            settingsEnabled: true,
+            enabled: true,
+          } satisfies AgentToolsMcpServer,
+        ]
+      : []),
+  ].toSorted(byName);
   const skills = new Map<
     string,
     { name: string; description?: string; providers: ProviderInstanceId[] }
